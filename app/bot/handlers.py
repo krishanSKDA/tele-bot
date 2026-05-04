@@ -4,6 +4,8 @@ from telegram.ext import ContextTypes
 from app.agent.core import get_agent_response
 from app.agent.tools.rag import build_vectorstore, answer_from_document, clear_document
 from app.memory.postgres import clear_history, clear_document_record, get_message_count
+from app.memory.redis import is_rate_limited, get_rate_limit_ttl, set_typing, is_typing, clear_typing
+from app.memory.redis import clear_cached_history, clear_user_state
 
 UPLOAD_DIR = "uploads"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
@@ -54,10 +56,24 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_input = update.message.text
     chat_id    = update.message.chat_id
 
-    # Trim long inputs to avoid TPM limit
+    # ✅ Rate limiting
+    if is_rate_limited(chat_id):
+        ttl = get_rate_limit_ttl(chat_id)
+        await update.message.reply_text(
+            f"⏳ Slow down! Try again in {ttl} seconds."
+        )
+        return
+
+    # ✅ Prevent duplicate requests
+    if is_typing(chat_id):
+        await update.message.reply_text("⏳ Still processing your last message...")
+        return
+
+    set_typing(chat_id)
+
+    # Trim long inputs
     if len(user_input) > 800:
         user_input = user_input[:800]
-        await update.message.reply_text("⚠️ Message trimmed to 800 characters.")
 
     placeholder_msg = await update.message.reply_text("🤔 Thinking...")
     await context.bot.send_chat_action(chat_id=chat_id, action="typing")
@@ -82,6 +98,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     except Exception as e:
         await placeholder_msg.edit_text(f"❌ Error: {str(e)}")
+
+    finally:
+        clear_typing(chat_id)  # ✅ Always clear typing state
 
 
 # ── Command Handlers ──────────────────────────────────────────
@@ -119,8 +138,10 @@ async def clear(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if query:
         await query.answer()
 
-    clear_history(chat_id)
-    clear_document_record(chat_id)
+    clear_history(chat_id)          # PostgreSQL
+    clear_document_record(chat_id)  # PostgreSQL
+    clear_cached_history(chat_id)   # ✅ Redis
+    clear_user_state(chat_id)       # ✅ Redis
 
     if "docs" in context.bot_data and chat_id in context.bot_data["docs"]:
         del context.bot_data["docs"][chat_id]

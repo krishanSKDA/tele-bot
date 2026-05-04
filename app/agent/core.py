@@ -6,12 +6,17 @@ from langgraph.prebuilt import create_react_agent
 from app.agent.tools.web_search import web_search_tool
 from app.agent.tools.weather import get_weather
 from app.agent.tools.calculator import calculator
-from app.memory.postgres import save_message, load_history  # ✅ PostgreSQL
+from app.memory.postgres import save_message, load_history
+from app.memory.redis import (   # ✅ Redis imports
+    cache_history,
+    get_cached_history,
+    clear_cached_history,
+)
 
 load_dotenv()
 
 llm = ChatGroq(
-    model="llama-3.1-8b-instant",  # ✅ higher TPM limit
+    model="llama-3.1-8b-instant",
     api_key=os.getenv("GROQ_API_KEY"),
     temperature=0.7,
 )
@@ -25,15 +30,16 @@ SYSTEM_PROMPT = """You are Nova, a smart and friendly AI assistant on Telegram.
 - Format responses cleanly for Telegram
 - If unsure, say so honestly"""
 
-agent = create_react_agent(
-    llm,
-    tools,
-    prompt=SYSTEM_PROMPT
-)
+agent = create_react_agent(llm, tools, prompt=SYSTEM_PROMPT)
+
 
 async def get_agent_response(user_input: str, chat_id: int, context) -> str:
-    # ✅ Load from PostgreSQL (persists after restart)
-    history = load_history(chat_id, limit=4)
+    # ✅ Try Redis cache first (fast)
+    history = get_cached_history(chat_id)
+
+    # ✅ Fallback to PostgreSQL if Redis is empty (e.g. after restart)
+    if not history:
+        history = load_history(chat_id, limit=4)
 
     messages = history + [HumanMessage(content=user_input)]
 
@@ -43,8 +49,12 @@ async def get_agent_response(user_input: str, chat_id: int, context) -> str:
     except Exception as e:
         reply = f"Sorry, I ran into an issue: {str(e)}"
 
-    # ✅ Save to PostgreSQL
-    save_message(chat_id, "human", user_input)
-    save_message(chat_id, "ai", reply)
+    # ✅ Save to both Redis (fast) and PostgreSQL (permanent)
+    history.append(HumanMessage(content=user_input))
+    history.append(AIMessage(content=reply))
+
+    cache_history(chat_id, history[-4:])       # Redis — fast access
+    save_message(chat_id, "human", user_input)  # PostgreSQL — permanent
+    save_message(chat_id, "ai", reply)           # PostgreSQL — permanent
 
     return reply

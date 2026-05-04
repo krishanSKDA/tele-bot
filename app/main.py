@@ -10,12 +10,19 @@ from telegram.ext import (
 from app.bot.handlers import handle_message, handle_document, handle_search_btn, handle_weather_btn
 from app.bot.commands import start, help_command, clear, stats
 from app.memory.postgres import init_db  
+from app.memory.redis import ping_redis
 
 load_dotenv()
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 
 def main():
     init_db()  # Initialize database tables
+
+    # Check Redis connection
+    if ping_redis():
+        print("✅ Redis connected.")
+    else:
+        print("⚠️ Redis not connected — running without cache.")
     app = ApplicationBuilder().token(TOKEN).build()
 
     # --- Commands ---
