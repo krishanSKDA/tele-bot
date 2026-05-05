@@ -119,14 +119,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     help_text = (
-        "🧠 *Nova — Available Tools*\n\n"
-        "🔍 *Web search* — ask anything current\n"
-        "📄 *PDF reader* — send a file and ask questions\n"
-        "🌤 *Weather* — any city worldwide\n"
-        "🧮 *Calculator* — math expressions\n"
-        "💬 *Conversation* — general chat with memory\n\n"
-        "Type /stats to see your usage\n"
-        "Type /clear to reset everything"
+        "🧠 *Nova — Advanced Tools*\n\n"
+        "🔍 *Web search* — Latest info from the web\n"
+        "📺 *YouTube* — Summarize videos from links\n"
+        "🌐 *URL Reader* — Read any website content\n"
+        "📰 *News* — Get the latest headlines\n"
+        "📄 *PDF reader* — Analyze uploaded documents\n"
+        "🌤 *Weather* — Real-time city weather\n\n"
+        "Just send a link or ask a question naturally!"
     )
     await safe_reply(update, help_text)
 

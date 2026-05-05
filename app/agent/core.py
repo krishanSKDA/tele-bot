@@ -1,13 +1,22 @@
 import os
 from dotenv import load_dotenv
 from langchain_groq import ChatGroq
-from langchain_core.messages import HumanMessage, AIMessage
+from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 from langgraph.prebuilt import create_react_agent
+
+# Tool Imports
 from app.agent.tools.web_search import web_search_tool
 from app.agent.tools.weather import get_weather
 from app.agent.tools.calculator import calculator
+from app.agent.tools.extra_tools import (
+    summarize_youtube,
+    summarize_url,
+    get_latest_news,
+)
+
+# Memory Imports
 from app.memory.postgres import save_message, load_history
-from app.memory.redis import (   # ✅ Redis imports
+from app.memory.redis import (
     cache_history,
     get_cached_history,
     clear_cached_history,
@@ -15,46 +24,89 @@ from app.memory.redis import (   # ✅ Redis imports
 
 load_dotenv()
 
+# --- Model Setup ---
 llm = ChatGroq(
     model="llama-3.1-8b-instant",
     api_key=os.getenv("GROQ_API_KEY"),
     temperature=0.7,
 )
 
-tools = [web_search_tool, get_weather, calculator]
+# --- Tools ---
+tools = [
+    web_search_tool,
+    get_weather,
+    calculator,
+    summarize_youtube,
+    summarize_url,
+    get_latest_news,
+]
 
+# --- System Prompt ---
 SYSTEM_PROMPT = """You are Nova, a smart and friendly AI assistant on Telegram.
-- Use tools when needed to answer accurately
-- Be concise and clear
-- Use emojis naturally
-- Format responses cleanly for Telegram
-- If unsure, say so honestly"""
+- Use tools when needed to answer accurately.
+- YouTube links? Use 'summarize_youtube'.
+- Website links? Use 'summarize_url'.
+- Current events? Use 'get_latest_news'.
+- Be concise, clear, and use emojis naturally 🤖.
+- Format responses cleanly for Telegram using Markdown.
+- Keep your memory focused on the current conversation."""
 
-agent = create_react_agent(llm, tools, prompt=SYSTEM_PROMPT)
+# --- Agent Creation (FIXED: no state_modifier) ---
+agent = create_react_agent(llm, tools)
 
 
+# --- Main Function ---
 async def get_agent_response(user_input: str, chat_id: int, context) -> str:
-    # ✅ Try Redis cache first (fast)
-    history = get_cached_history(chat_id)
+    """Processes user input, handles tool calls, and manages memory."""
 
-    # ✅ Fallback to PostgreSQL if Redis is empty (e.g. after restart)
+    # 1. Load memory (Redis → fallback PostgreSQL)
+    history = get_cached_history(chat_id)
     if not history:
         history = load_history(chat_id, limit=4)
 
-    messages = history + [HumanMessage(content=user_input)]
+    # Ensure list
+    history = history or []
+
+    # 2. Keep context small (last 4 messages only)
+    history = history[-4:]
+
+    # 3. Build message list (IMPORTANT: include SystemMessage every time)
+    messages = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        *history,
+        HumanMessage(content=user_input),
+    ]
 
     try:
+        # 4. Invoke agent
         result = await agent.ainvoke({"messages": messages})
+
+        # Extract final reply safely
         reply = result["messages"][-1].content
+
     except Exception as e:
-        reply = f"Sorry, I ran into an issue: {str(e)}"
+        error_str = str(e)
 
-    # ✅ Save to both Redis (fast) and PostgreSQL (permanent)
-    history.append(HumanMessage(content=user_input))
-    history.append(AIMessage(content=reply))
+        # Handle Groq limits / payload issues
+        if "413" in error_str or "rate_limit" in error_str.lower():
+            reply = (
+                "⚠️ Context too large or rate limited. "
+                "I've cleared memory—please try again."
+            )
+            clear_cached_history(chat_id)
+        else:
+            reply = f"❌ Error: {error_str}"
 
-    cache_history(chat_id, history[-4:])       # Redis — fast access
-    save_message(chat_id, "human", user_input)  # PostgreSQL — permanent
-    save_message(chat_id, "ai", reply)           # PostgreSQL — permanent
+    # 5. Update memory (keep only last 4 messages)
+    new_history = history + [
+        HumanMessage(content=user_input),
+        AIMessage(content=reply),
+    ]
+
+    cache_history(chat_id, new_history[-4:])
+
+    # Save permanently
+    save_message(chat_id, "human", user_input)
+    save_message(chat_id, "ai", reply)
 
     return reply
